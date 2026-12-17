@@ -1,0 +1,4 @@
+interface:
+  display_name: "AI 文档校审助手"
+  short_description: "在 WPS 内核对原文、修改和依据，读取人工批注及手改并接续修订"
+  default_prompt: "使用 $doc-review-bridge 为这份文档生成带原生修订和依据的审阅稿，或从保存的回传件提取人工意见。"

@@ -1,0 +1,6 @@
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui" onLoad="OnAddinLoad"><ribbon startFromScratch="false"><tabs><tab id="ReviewBridgeTab" label="文档校审"><group idMso="GroupComments"/><group idMso="GroupChangesTracking"/><group id="bridgeNativeChanges" label="更改"><splitButton idMso="ReviewAcceptChangeMenu" size="large"/><splitButton idMso="ReviewRejectChangeMenu" size="large"/><button idMso="ReviewPreviousChange"/><button idMso="ReviewNextChange"/></group><group id="rbSources" label="校审依据">
+   <button id="rbOpen" label="查看依据" size="large" onAction="openSources" getImage="iconFor" screentip="自动打开当前文档同一文件夹中的交互审阅页"/>
+   <editBox id="rbNumber" label="编号" sizeString="R0000" getText="labelCode" onChange="changeCode" screentip="输入批注编号，按回车定位"/>
+   <button id="rbLocate" label="跟随光标" getImage="iconFor" onAction="bidAction" screentip="从原生批注或正文定位对应出处"/>
+   <button id="rbFlag" label="依据摘要" getImage="iconFor" onAction="bidAction"/>
+  </group></tab></tabs></ribbon></customUI>

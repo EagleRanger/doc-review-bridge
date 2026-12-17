@@ -1,0 +1,46 @@
+# AI 文档校审助手 · Doc Review Bridge
+
+让 AI 把每项修改的依据放到文档旁边。审阅人继续在 WPS 里回复批注、改字、接受或拒绝修订。保存后，AI 可以区分本轮意见、既有反馈和正文手改，再接着修订。
+
+[下载 v1.0.0 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.0/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [平台接入与数据格式](doc-review-bridge/references/contract.md)
+
+## 先看一条修改
+
+示例原文是“交付期限为签约后五天”。AI 按交付条款修改为“交付期限为签约后七个工作日”，并生成 R001 批注。点开 R001，分别查看交付条款和进度安排两页的高亮原句。可以直接在 DOCX 中回复“请补充接收人信息”，也可以修改正文后保存。
+
+## 快速试用
+
+下载并解压发布附件，或从本仓库取出 [doc-review-bridge](doc-review-bridge) 文件夹。将整个文件夹交给支持 Skill 的智能体，入口为 `SKILL.md`。也可直接在该文件夹内使用命令行。建议在独立的 Python 3.10 或更高版本环境中运行。
+
+```sh
+python -m pip install -r scripts/requirements-pdf.txt
+python scripts/demo.py demo --pdf
+```
+
+打开 `demo/reviewer` 里的 DOCX 和离线 HTML，点击 R001。保留 `demo/issue` 作为原始出稿记录。把审阅过的 DOCX 另存为 `returned.docx`，执行以下命令提取意见。
+
+```sh
+python scripts/review.py collect demo/issue returned.docx feedback.json
+```
+
+只需文字校对时，安装 `scripts/requirements.txt` 并运行 `python scripts/demo.py demo-text`。每次选用新的输出目录。真实文档由所选 AI 根据实际材料编写修改计划，随包脚本负责生成文件和核对结果。
+
+## 选择工作方式
+
+- **WPS 文字**　可选安装 ReviewBridge 侧栏。用原生批注定位正文，查看改前改后和依据原页。Skill 导入和加载项登记分开，安装前请看 [环境、安装及回滚](doc-review-bridge/references/wps.md)。
+- **其他 DOCX 编辑器**　使用原生修订和批注，配合离线 HTML 查阅依据。请先用虚构样例确认编辑器保存后能保留修订和批注。
+- **智能体和自有平台**　通过 Python 命令、JSON 或 Markdown 传递对照及反馈。其他平台的原生侧栏需要分别适配。
+
+## 数据与适用范围
+
+审阅页可能包含引用来源的整页内容。回传结果可能包含审阅人姓名、原文和修改意见。只向有权查看材料的人交付。随包工具不调用网络模型，实际模型和资料处理方式由所用宿主决定。
+
+自动编辑适用于可唯一定位的普通文字。跨域、书签、旧修订、图片等复杂内容请在副本里用原生编辑器处理，再按说明绑定索引。命中引文后仍需核实其含义。受限环境须允许在输出目录的父目录创建并访问临时子目录。新电脑的加载项界面与其他办公平台的导入导出需在对应环境确认。
+
+## 许可
+
+本版本未附独立开源许可证。外部依赖按各自许可提供。
+
+## English
+
+Doc Review Bridge pairs native DOCX revisions and comments with a local side-by-side viewer and page-level PDF evidence. A reviewer edits the document directly. The assistant reads the saved copy against the issued baseline to identify feedback and text changes. Use the demo above to try it without any private files. WPS integration is optional. The command line also produces JSON and Markdown for other tools.
