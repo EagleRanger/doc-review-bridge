@@ -2,7 +2,7 @@
 name: doc-review-bridge
 description: 为 AI 与人工协同校审 DOCX 生成原生修订、按编号关联的依据批注和离线对照页。适合 WPS 校审侧栏、合同或标书逐项溯源、多页 PDF 刷黄、读取审阅人回复和手改后续修。Supports tracked changes, source-linked review and DOCX feedback round trips.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # AI 与人工协同校审
@@ -13,7 +13,7 @@ metadata:
 
 - 首次出稿用 `inspect → build → verify → handoff`。已有带编号的修订稿可用 `bind` 只补索引。
 - 收到审阅件先用 `collect`。只有出稿 DOCX、同版 HTML 和回传件时用 `collect-pair`。先读回传意见与改动，再处理需要续修的段落。
-- 安装或排查 WPS 侧栏时读 [WPS 适配](references/wps.md)。生成和回读文件均可独立运行。
+- 安装、升级或排查 WPS 侧栏时读 [WPS 适配](references/wps.md)。先运行 `python scripts/wps_addin.py check` 和不带 `--apply` 的安装预览。旧版空地址可原位修复，已正常加载的同版无需重装。改配置前确认用户已授权且 WPS 已正常退出。不要强制关进程或修改信任设置。实际验收看页签与 R001 侧栏。
 - 其他智能体、文档平台或自有程序接入时读 [交换格式与多轮处理](references/contract.md)。可交付原生 DOCX、离线 HTML、结构化 JSON 或 Markdown 对照表。
 
 以下命令从 Skill 根目录执行。将输入、输出路径换成用户工作区中的实际路径，勿把真实文档存进 Skill。运行环境用 Python 3.10+ 和 lxml。需要 PDF 原页时再加 PyMuPDF。使用已有环境或项目虚拟环境，依赖声明见 [基础依赖](scripts/requirements.txt) 与 [PDF 依赖](scripts/requirements-pdf.txt)。

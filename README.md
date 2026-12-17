@@ -2,7 +2,22 @@
 
 让 AI 把每项修改的依据放到文档旁边。审阅人继续在 WPS 里回复批注、改字、接受或拒绝修订。保存后，AI 可以区分本轮意见、既有反馈和正文手改，再接着修订。
 
-[下载 v1.0.0 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.0/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [平台接入与数据格式](doc-review-bridge/references/contract.md)
+[下载 v1.0.1 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.1/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [平台接入与数据格式](doc-review-bridge/references/contract.md)
+
+## 安装或修复 WPS 侧栏
+
+v1.0.1 修复 Windows 本地加载项的登记。**已经能打开“文档校审 → 查看依据”的用户只需更新 Skill。** 加载项七个文件与 v1.0.0 相同，目录名仍为 `ReviewBridge_1.0.0`。WPS 侧栏是可选组件，未安装也可直接使用文档和离线对照页。
+
+解压后在 `doc-review-bridge` 文件夹里运行以下命令。检查和预览均为只读。
+
+```powershell
+python scripts/wps_addin.py check
+python scripts/wps_addin.py install
+```
+
+若显示 `registration=legacy`，可直接修复旧版的空地址登记。保存工作并正常退出 WPS，确认后台进程已退出后，运行 `python scripts/wps_addin.py install --apply`，保留回滚回执。重开 WPS，再运行 `check` 并用下方示例检查 R001。安装器不强制结束进程，不修改程序安装目录或信任设置。
+
+[WPS 官方部署方式说明](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/wps-integration-mode/wps-addin-development/wps-addin-development-instructions)介绍了 publish.xml 机制。本包的离线登记组合依据 Windows WPS 实机反馈，使用时仍需核对当前版本与组织策略。详见 [状态码与回滚](doc-review-bridge/references/wps.md)。
 
 ## 先看一条修改
 
