@@ -1,6 +1,7 @@
 """Write precise tracked replacements without rebuilding paragraphs."""
 
 from copy import deepcopy
+from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -94,7 +95,7 @@ def words(base, deleted, text, highlight=False):
     return r
 
 
-def make_doc(data, rows, author):
+def make_doc(data, rows, author, *, audit=False):
     raw = BytesIO(data)
     out = BytesIO()
     with ZipFile(raw) as z:
@@ -165,7 +166,7 @@ def make_doc(data, rows, author):
             protection is None or protection.get(W + "enforcement", "0") in ("false", "0", "off"),
             "Document protected. Use bind after authorized native review.",
         )
-        if not settings_rels:
+        if not settings_rels and not audit:
             keys = {v.get("Id") for v in rels}
             n = 1
             while "rId" + str(n) in keys:
@@ -178,7 +179,7 @@ def make_doc(data, rows, author):
                 Target="settings.xml",
             )
         old_ct = xml(z.read(ctype))
-        if not any(v.get("PartName") == "/word/settings.xml" for v in ct):
+        if not audit and not any(v.get("PartName") == "/word/settings.xml" for v in ct):
             ET.SubElement(
                 ct,
                 "{" + ET.QName(ct).namespace + "}Override",
@@ -186,7 +187,7 @@ def make_doc(data, rows, author):
                 ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
             )
         tracking = options.find(W + "trackRevisions")
-        if tracking is None:
+        if not audit and tracking is None:
             earlier = {
                 "writeProtection",
                 "view",
@@ -230,7 +231,8 @@ def make_doc(data, rows, author):
             )
             tracking = node("trackRevisions")
             options.insert(k, tracking)
-        tracking.set(W + "val", "true")
+        if not audit:
+            tracking.set(W + "val", "true")
         counter = max(
             [0]
             + [
@@ -254,6 +256,25 @@ def make_doc(data, rows, author):
             def fail(msg, code=row["code"]):
                 return code + " " + msg
 
+            if audit:
+                # A paragraph comment preserves complex content and unresolved revision runs.
+                need(not any(v.tag in (W+"del", W+"moveFrom") for v in p.iterancestors()),
+                     fail("Deleted paragraph. Choose a visible anchor."))
+                need(para(p)["a"][lo:hi] == old, fail("Source changed."))
+                counter += 1
+                comment = node("comment", id=counter, author=author, date=now)
+                cp = node("p")
+                cp.append(words(node("r"), False, row["comment"]))
+                comment.append(cp)
+                cm.append(comment)
+                # Do not split runs, fields or a tracked change to attach the note.
+                first = int(len(p) > 0 and p[0].tag == W+"pPr")
+                p.insert(first, node("commentRangeStart", id=counter))
+                p.append(node("commentRangeEnd", id=counter))
+                cr = node("r")
+                cr.append(node("commentReference", id=counter))
+                p.append(cr)
+                continue
             need(
                 eligible(p),
                 fail("Field, drawing or structured content. Use the native editor and bind."),
@@ -291,20 +312,26 @@ def make_doc(data, rows, author):
             comment.append(cp)
             cm.append(comment)
             parts.append(node("commentRangeStart", id=cid))
-            if old != new:
-                counter += 1
-                deleted = node("del", id=counter, author=author, date=now)
-                for run, text, at in runs:
-                    deleted.append(words(run, True, text[max(lo - at, 0) : hi - at]))
-                parts.append(deleted)
-                if new:
+            # Include context in the anchor but mark only changed words. Keep source run styles.
+            for kind, x, y, u, v in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+                begin, finish = lo+x, lo+y
+                target = parts
+                if kind in ("replace", "delete"):
+                    counter += 1
+                    target = node("del", id=counter, author=author, date=now)
+                    parts.append(target)
+                if finish > begin:
+                    for run, text, at in runs:
+                        a, b = max(begin, at), min(finish, at + len(text))
+                        if b > a:
+                            target.append(words(run, kind != "equal", text[a-at:b-at]))
+                if kind in ("insert", "replace"):
                     counter += 1
                     added = node("ins", id=counter, author=author, date=now)
-                    added.append(words(style, False, new, True))
+                    point = begin-1 if kind == "insert" and begin > lo else begin
+                    fmt = next((r for r,t,at in runs if at <= point < at+len(t)), style)
+                    added.append(words(fmt, False, new[u:v], True))
                     parts.append(added)
-            else:
-                for run, text, at in runs:
-                    parts.append(words(run, False, text[max(lo - at, 0) : hi - at]))
             parts.append(node("commentRangeEnd", id=cid))
             cr = node("r")
             cr.append(node("commentReference", id=cid))
@@ -319,8 +346,10 @@ def make_doc(data, rows, author):
                 r["a"] == expected[i] and r["b"] == before[i]["b"],
                 f"Projection mismatch in {i + 1}",
             )
-        updates = {MAIN: root, COMM: cm, settings: options}
-        if not existing or not settings_rels:
+        updates = {MAIN: root, COMM: cm}
+        if not audit:
+            updates[settings] = options
+        if not existing or (not audit and not settings_rels):
             updates[rel] = rels
         if ET.tostring(ct) != ET.tostring(old_ct):
             updates[ctype] = ct

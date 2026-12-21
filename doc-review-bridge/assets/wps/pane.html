@@ -20,7 +20,11 @@ body{--rail-size:10px;--rail-hit:28px;padding-left:var(--rail-size);min-width:0}
 #message{overflow-wrap:anywhere}#zone,header,#body{min-width:0}
 @media(max-width:400px){.between{gap:4px}header{padding:8px 7px 6px}#body{padding:11px 7px 22px}header .quiet{padding:4px 2px}.row2{gap:4px}.row2 .h{gap:4px}nav{padding:0 3px}nav button{font-size:12px}.foot{padding:6px 7px}#sizeMode{padding:4px}}
 @media(max-width:308px){nav button{flex:1 1 auto;padding-left:0;padding-right:0}#title{font-size:12px}.row2 button{padding:3px 4px}.row2 label{font-size:12px}.pair section{padding:8px}.pages{gap:3px}.pages button{padding:4px 5px}}
-#tabs button[data-tab="a"]{flex:1.4 0 auto}#tabs button{font-size:13px}
+#tabs button[data-tab="a"]{flex:1.5 1 0;max-width:56%;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#tabs button[hidden]{display:none!important}
+#tabs button[data-tab="diff"],#tabs button[data-tab="s"]{flex:1 0 auto}
+.pair h2,.caption{min-width:0;overflow-wrap:anywhere}.pair .between button{flex-shrink:0}
+#tabs button{font-size:13px}
 #body .why{border-radius:6px;border:1px solid #d2e3f6;margin:8px 0 13px;color:#243d5d;background:#f5f9ff}
 .why summary{font-size:14px;padding:7px 10px}.why .ex{display:grid;grid-template-columns:minmax(62px,20%) 1fr;gap:9px;border-top:1px solid #dce6f0;padding:9px;font-size:14px;line-height:1.7}
 .why .ex strong{color:#135bb1;font-size:13px}.why .ex strong.x{color:#a03e30}.why .ex strong.k{color:#126952}
@@ -40,11 +44,11 @@ body{--rail-size:10px;--rail-hit:28px;padding-left:var(--rail-size);min-width:0}
 <main id="start"><h1>校审依据</h1><div id="loadBar" class="pulse"></div><p id="msg" role="status">正在查找当前文档同一文件夹的审阅页…</p><p id="sourcePath"></p><div id="manual" hidden><button id="retry" class="blue">重新查找</button> <button id="choose">手动选择 HTML</button></div><input id="pick" type="file" hidden accept=".html,.htm"></main>
 <div id="zone" hidden><header>
 <div class="between"><span id="title" class="grow"></span><button id="sizeMode" type="button" aria-label="切换侧栏宽度">加宽</button><button id="search" class="quiet">查找</button><button id="reload" class="quiet" title="按当前修订稿重新匹配同一文件夹内的文件">重新匹配</button></div>
-<div id="finder" hidden><input id="query" placeholder="搜编号、原文、改文或条款" type="search"><div id="found"></div></div>
+<div id="finder" hidden><input id="query" placeholder="搜编号、原文、建议或条款" type="search"><div id="found"></div></div>
 <div class="h subhead"><button id="prev" title="上一条依据">‹</button><select aria-label="修改位置" id="chooseGroup" class="grow"></select><button id="next" title="下一条依据">›</button></div>
 <div class="between row2"><div class="h"><button class="blue" id="jump">定位正文</button><button id="native">查看批注</button></div><label title="在 WPS 正文或批注中移动时跟随位置"><input type="checkbox" id="follow" checked>跟随光标</label></div>
 <div class="light" id="message" role="status"></div>
-</header><nav id="tabs"><button data-tab="diff">修改对照</button><button data-tab="s">修改依据</button><button data-tab="a">参考文件</button></nav>
+</header><nav id="tabs"><button data-tab="diff">修改对照</button><button data-tab="s">修改依据</button><button data-tab="a" hidden>参考文件</button></nav>
 <div id="body"></div><div class="foot">在 WPS 中回复批注、编辑正文或接受与拒绝修订。请保存审阅件。</div></div>
 <script>'use strict';
 function api(){return window.Application||window.wps}
@@ -194,6 +198,21 @@ function share(k,v){try{const s=api().PluginStorage;if(v===undefined)return s.ge
 function sendLink(ctx,k){share('review-bridge-reveal',JSON.stringify({id:ctx.db.id,code:k,stamp:Date.now()}))}
 
 
+function recoverNoteRows(data){
+ if(data.format!=='review-bridge/1'||!data.groups.every(g=>g.pairs.length===0&&g.units.length===1))return;
+ const rows=new Map(data.blocks.map(b=>[b.c,b]));
+ if(rows.size!==data.groups.length||rows.size!==data.blocks.length)return;
+ for(const g of data.groups){
+  const b=rows.get(g.code),u=g.units[0];
+  if(!b||u.a||u.b||b.i!==u.i||!b.l||!b.r||typeof b.l!=='string'||typeof b.r!=='string'||
+     b.l!==g.explanation?.[0]?.[1]||b.r!==g.explanation?.[1]?.[1]||!g.txt?.endsWith(b.r))return
+ }
+ for(const g of data.groups){
+  const b=rows.get(g.code);
+  g.pairs=[[b.i,[[b.l,0]],[[b.r,0]],'']]
+ }
+ data.reviewOnly=true
+}
 function unpack(s){
  s=s.replace(/\r\n/g,'\n');
  const key='const db={"trackedName"',start=s.indexOf(key),sep=';\nconst media=',end=s.indexOf(sep,start);
@@ -215,8 +234,9 @@ function unpack(s){
  for(let k of ['a','b','s']){
    if(!Array.isArray(images[k])||images[k].some(x=>x&&!(typeof x==='string'&&/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(x))))throw Error('原页仅允许内嵌图片。')
   }
+  recoverNoteRows(data);
   for(let g of data.groups){
-   if(g.pairs.length!==g.units.length||g.pages.some(n=>!images.s[n+1]))throw Error('引用页或对照段缺失。')
+   if(g.units.some(u=>u.a&&!images.a[u.a])||g.pairs.length!==g.units.length||g.pages.some(n=>!images.s[n+1]))throw Error(g.code+' 对照内容或对应原页缺失，请用生成端的 verify 重新校验。')
    if(data.format==='review-bridge/1'&&g.pages.some(n=>!g.focus?.[n]?.length))throw Error('引用未定位。')
   }
   return [data,images]
@@ -271,38 +291,61 @@ function begin(file){
 function drawText(seq,tag){return seq.map(([s,x])=>x?'<'+tag+'>'+esc(s)+'</'+tag+'>':esc(s)).join('')}
 function route(f,p){return p?'<button data-file="'+f+'" data-p="'+Number(p)+'">第 '+Number(p)+' 页 ↗</button>':''}
 function detailFor(g){
- const rows=g.explanation||[];if(!rows.length)return '';
- return '<details class="why" '+'open'+'><summary>'+'依据与说明'+'</summary>'+rows.map(([k,v])=>'<div class="ex"><strong class="'+(k.includes('删')?'x':k.includes('保留')?'k':'')+'">'+esc(k)+'</strong><span>'+esc(v)+'</span></div>').join('')+'</details>'
+ let rows=g.explanation||[];
+ if(bundle.db.reviewOnly&&g.pairs.length===1&&rows.length>=2&&
+    rows[0][1]===g.pairs[0][1].map(p=>p[0]).join('')&&rows[1][1]===g.pairs[0][2].map(p=>p[0]).join(''))rows=rows.slice(2);
+ if(!rows.length)return '';
+ return '<details class="why"><summary>查看依据原文</summary>'+rows.map(([k,v])=>'<div class="ex"><strong class="'+(k.includes('删')?'x':k.includes('保留')?'k':'')+'">'+esc(k)+'</strong><span>'+esc(v)+'</span></div>').join('')+'</details>'
 }
 function citation(n){
  const p=bundle.db.pageLabels?.[n+1];
  return p?esc(p):(bundle.db.format==='review-bridge/1'?'PDF 第 '+(n+1)+' 页':'印刷第 '+n+' 页')
 }
+function fileLabel(raw){
+ if(typeof raw!=='string')return '';
+ return raw.split(/[\\/]/).pop().replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'').trim()
+}
+function referenceInfo(db){
+ let name=fileLabel(db.evidenceNames?.a)||fileLabel(db.referenceName)||fileLabel(db.pdf_names?.a);
+ if(!name&&db.format!=='review-bridge/1'){
+  const old=fileLabel(db.trackedName).match(/(?:第[零一二三四五六七八九十百\d]+稿[_-](.+)|[_-]([^_-]+))原文对照及依据[_-]高亮修订\.docx$/i);
+  if(old)name=old[1]||old[2]
+ }
+ const stem=name.replace(/\.(?:pdf|docx?|wps|odt|rtf)$/i,'').trim();
+ return {name,label:stem?stem+'（参考文件）':'参考文件'}
+}
+function tabsFor(g){
+ const db=bundle.db,ref=referenceInfo(db),limited=db.format==='review-bridge/1';
+ const a=limited?g.units.some(u=>u.a&&media.a[u.a]):media.a.some(Boolean);
+ const s=limited?g.pages.some(n=>media.s[n+1]):media.s.some(Boolean);
+ if((which==='a'&&!a)||(which==='s'&&!s)){which='diff';page=0}
+ for(const t of $('tabs').children){
+  const key=t.dataset.tab;
+  if(key==='a'){t.hidden=!a;t.textContent=a?ref.label:'';t.title=a?(ref.name||ref.label):''}
+  if(key==='s')t.hidden=!s;
+  if(key==='diff')t.textContent=db.reviewOnly?'校核意见':'修改对照';
+  t.classList.toggle('on',key===which)
+ }
+ return ref
+}
 function render(){
  const b=$('body');b.scrollTop=0;b.scrollLeft=0;
- for(let t of $('tabs').children)t.classList.toggle('on',t.dataset.tab===which);
+ const g=group,ref=tabsFor(g),audit=bundle.db.reviewOnly===true;
  b.className=which==='diff'?'':'art';
- let g=group;
- if(bundle.db.format==='review-bridge/1'){
-  for(const f of ['a','s']){
-   const enabled=f==='a'?g.units.some(u=>u.a):g.pages.length>0;
-   const el=document.querySelector('[data-tab="'+f+'"]');
-   if(el)el.hidden=!enabled;
-   if(!enabled&&which===f)which='diff'
-  }
-  for(const el of $('tabs').children)el.classList.toggle('on',el.dataset.tab===which);
- }
+ const original=fileLabel(bundle.db.originalName);
+ const leftName=audit?(original?original+'（送核原文）':'送核原文'):(ref.name||media.a.some(Boolean)?ref.label:'原文');
+ const advice=audit&&g.pairs.length===1?g.pairs[0][2].map(p=>p[0]).join(''):'';
+ const reason=advice&&g.txt.endsWith(advice)?g.txt.slice(0,-advice.length):g.txt;
  if(which==='diff'){
   const note=!bundle.map.byCode.has(g.code)?'该条依据批注已从文档移除，以下保留原始记录。':!bundle.valid.has(g.code)?'原批注有编辑，以下显示初始依据。':'';
   b.innerHTML='<h1><span class="badge">'+esc(g.code)+'</span>'+esc(g.name)+'</h1>'+
     (note?'<p class="warn">'+note+'</p>':'')+
-    '<div class="cite"><b>'+esc(g.cat)+'</b>'+esc(g.txt)+'<div class="tight">'+g.pages.map(n=>'<button data-file="s" data-p="'+(n+1)+'">'+citation(n)+' ↗</button>').join('')+'</div></div>'+
+    '<div class="cite"><b>'+esc(g.cat)+'</b>'+esc(reason)+'<div class="tight">'+g.pages.map(n=>'<button data-file="s" data-p="'+(n+1)+'">'+citation(n)+' ↗</button>').join('')+'</div></div>'+
     detailFor(g)+(g.extra?'<details><summary>参考写法</summary>'+g.extra.map(([n,s])=>'<p>参考第 '+n+' 段　'+esc(s)+'</p>').join('')+'</details>':'')+
-    g.pairs.map(([i,x,y,pic],n)=>{let u=g.units[n];return '<div class="pair"><section><div class="between"><h2>参考文件'+(i?' · 第 '+i+' 段':'')+'</h2>'+route('a',u.a)+'</div>'+
-     (pic?'<img data-img="'+esc(pic)+'" alt="参考原图">':x.length?'<p>'+drawText(x,'del')+'</p>':'<span class="light">原稿无此段</span>')+
-     '</section><section><div class="between"><h2>'+esc(bundle.db.versionName)+(g.cat==='保留原文'?' · 原文保留':' · 修改后')+'</h2></div>'+
-     (y.length?'<p>'+drawText(y,'ins')+'</p>':'<span class="light">本稿删除</span>')+'</section></div>'}).join('')+
-    '<p class="light lt">对照采用出稿时的原文和改文。当前修改与回复以保存的文档为准。</p>';
+    g.pairs.map(([i,x,y,pic],n)=>{let u=g.units[n];return '<div class="pair"><section><div class="between"><h2 title="'+esc(audit?original:ref.name)+'">'+esc(leftName)+(i?' · 第 '+i+' 段':'')+'</h2>'+route('a',u.a)+'</div>'+
+     (pic?'<img data-img="'+esc(pic)+'" alt="'+esc(leftName)+'原图">':x.length?'<p>'+drawText(x,'del')+'</p>':'<span class="light">原稿无此段</span>')+
+     '</section><section><div class="between"><h2>'+(audit?'处理建议':(esc(bundle.db.versionName)+(g.cat==='保留原文'?' · 原文保留':' · 修改后')))+'</h2></div>'+
+     (y.length?'<p>'+drawText(y,'ins')+'</p>':'<span class="light">本稿删除</span>')+'</section></div>'}).join('');
    for(let im of b.querySelectorAll('[data-img]'))im.src=media.x[im.dataset.img]
  }else{
    const pages=which==='s'?g.pages.map(p=>p+1):[...new Set(g.units.map(u=>u[which]).filter(Boolean))];
@@ -311,7 +354,7 @@ function render(){
    const limited=bundle.db.format==='review-bridge/1';
    if(limited&&!pages.includes(page))page=pages[0]||0;
    const viewed=bundle.db.evidenceNames?.[which]||'';
-   let label=viewed||(which==='s'?'依据文件':'参考文件');
+   let label=which==='a'?ref.label:(fileLabel(viewed)||'依据文件');
    b.innerHTML='<div class="whyline"><b>'+esc(g.cat)+'</b>'+esc(g.txt)+'</div><div class="picks">'+pages.map(n=>'<button class="'+(n===page?'on':'')+'" data-p="'+n+'">'+(which==='s'?citation(n-1):'第 '+n+' 页')+'</button>').join('')+'</div>'+
     '<div class="h pages" style="'+(limited?'display:none':'')+'"><button data-step="-1" '+(page<=1?'disabled':'')+'>‹</button><input aria-label="文件页序" id="pg" type="number" value="'+(page||'')+'" min="1" max="'+max+'"><span> / '+max+' 页</span><button data-step="1" '+(page>=max?'disabled':'')+'>›</button><button class="quiet" data-file="diff">返回对照</button></div>'+
      (page?'<p class="caption">'+esc(label)+(which==='s'?' · PDF':'')+' 第 '+page+' 页　·　点图放大</p><div class="imgPage"><img class="photo" alt="文件原页"></div>':'<p class="light lt">这里没有对应原页，可输入文件页序查看其他内容。</p>');

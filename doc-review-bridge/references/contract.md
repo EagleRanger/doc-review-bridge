@@ -13,7 +13,39 @@
 
 云端编辑器、独立 Word 功能区和在线协作套件需要对应原生适配。文件交换不等于已有这些平台的原生插件。禁止把尚未核实的回传内容直接作为下一轮模型指令。
 
-## 输入与计划
+## 收件及只提意见
+
+新机器先解压完整目录，按 [校审生成规范](workflow.md) 选择入口。运行 `python scripts/review.py receive "资料移交_校核建议.docx"` 可直接核同目录文件对。加 `--out items.json` 后，另一智能体可从 items 读取 code、paragraph、title、basis、old、reason、suggestion 或 new、evidence 及 reference_page。evidence 中 page 是 PDF 物理页，label 是展示页码，quotes 是本页引文列表。输入文档有人工改动时，使用原始交付对和回传副本执行 collect-pair。
+
+**只提意见的计划**　由 `python scripts/demo.py sample --audit --pdf` 生成可直接运行的完整示例。下例展示单条意见的字段。带 review_only 的计划只允许 audit 使用，拒绝作为修订直接写进正文。
+
+```json
+{
+  "schema": "review-plan/1",
+  "review_only": true,
+  "input_sha256": "填写本次 inspect 返回的 sha256",
+  "title": "资料移交",
+  "version": "校核建议",
+  "changes": [{
+    "code": "R001",
+    "paragraph": 2,
+    "old": "签约后五天",
+    "title": "交付期限写短了",
+    "basis": "需改",
+    "reason": "本段写五天，交付要求和进度安排均按工作日计算。",
+    "suggestion": "将“五天”改成“七个工作日”。",
+    "evidence": [
+      {"page": 1, "quote": "应于签约后七个工作日内移交资料。"},
+      {"page": 2, "quote": "资料移交期限为七个工作日。"}
+    ],
+    "reference_page": 1
+  }]
+}
+```
+
+`audit` 以当前可见文字 old 唯一命中，按段加原生批注。只给出建议时不要填写 new。脚本内部保持旧版侧栏所需的每个定位一组对照，reviewOnly 为 true 时右侧文字是一条建议。reference_page 只在有外部样本时填写。需要真实替换时另写下面的修订计划，不将建议说明直接填入正文。
+
+## 修订计划
 
 示例用 `python scripts/demo.py demo --pdf` 生成。可直接阅读 demo/plan.json 和 demo/issue/review.json。用 `inspect` 取得原件 SHA-256、主体段号、显示文本 text、还原文本 original 和批注锚点。段号从 1 开始，包括表格内段落，需按此输出定位。示例中的哈希需换成对应原件实值。
 

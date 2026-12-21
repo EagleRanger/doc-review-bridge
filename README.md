@@ -2,11 +2,15 @@
 
 让 AI 把每项修改的依据放到文档旁边。审阅人继续在 WPS 里回复批注、改字、接受或拒绝修订。保存后，AI 可以区分本轮意见、既有反馈和正文手改，再接着修订。
 
-[下载 v1.0.1 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.1/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [平台接入与数据格式](doc-review-bridge/references/contract.md)
+[下载 v1.0.2 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.2/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [生成与接手](doc-review-bridge/references/workflow.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [字段与示例](doc-review-bridge/references/contract.md)
+
+## 第一次接手
+
+安装同一版本的 Skill、脚本和模板。接手文档用 `python scripts/review.py receive "送核文件.docx"`，可加 `--out items.json` 让自己的 AI 逐条查看。自行生成只提意见的文件对用 `audit`，需要真实文字修订时用 `build`。两种流程均可用 `--pair-only` 只交 DOCX 与 HTML。浏览器可单独打开网页，在 WPS 里定位正文则要同版 DOCX。
 
 ## 安装或修复 WPS 侧栏
 
-v1.0.1 修复 Windows 本地加载项的登记。**已经能打开“文档校审 → 查看依据”的用户只需更新 Skill。** 加载项七个文件与 v1.0.0 相同，目录名仍为 `ReviewBridge_1.0.0`。WPS 侧栏是可选组件，未安装也可直接使用文档和离线对照页。
+v1.0.2 安装预览显示 `upgrade` 时会更新未经修改的官方旧版侧栏，保留原注册及回滚回执。未安装插件的用户也能在 DOCX 中用原生批注协作。
 
 解压后在 `doc-review-bridge` 文件夹里运行以下命令。检查和预览均为只读。
 

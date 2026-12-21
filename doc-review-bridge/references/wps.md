@@ -1,6 +1,6 @@
 # WPS 文字加载项的安装与排查
 
-**已经能打开“文档校审 → 查看依据”的用户**，更新 Skill 即可。v1.0.1 修改安装器和说明，七个加载项文件未变，仍使用 `ReviewBridge_1.0.0`。已修好的同版登记会返回 `unchanged`，不会再装一份。
+此版 Skill 为 1.0.2，WPS 登记目录继续使用 `ReviewBridge_1.0.0`。已安装 1.0.0 或 1.0.1 原版的用户可直接打开符合格式的文件对。升级后可使用动态参考文件名、只提意见显示和旧版缺对照页的有限恢复。当输入没有样本原页时，参考页签自动隐藏。新老插件不会在 WPS 注册两份。
 
 ## 安装或修复
 
@@ -13,7 +13,7 @@ python scripts/wps_addin.py check
 python scripts/wps_addin.py install
 ```
 
-2. 查看 `registration`、`payload` 和 `processes`。预览的 `action` 为 `install` 时将首次安装，`repair` 时将修复旧登记或补足缺项。已有七个文件与发行件一致时，`reuse_files` 为 true。版本不同、同名多项、已有定制文件或未知注册方式时，保留现场核对。
+2. 查看 `registration`、`payload` 和 `processes`。预览的 `action` 为 `install` 时将首次安装，`repair` 时将修复旧登记或补足缺项。预览为 `upgrade` 时，仅在七个文件与旧版完全一致的情况下替换侧栏，保留原页以备回滚。已有七个文件与发行件一致时，`reuse_files` 为 true。版本不同、同名多项、已有定制文件或未知注册方式时，保留现场核对。
 3. **改配置前先保存文档并正常退出 WPS**，检查托盘和后台。不同版本的 WPS 可能共用同一份用户配置。即使主窗口已关，`wps.exe`、`wpscloudsvr.exe` 或 `ksolaunch.exe` 也可能仍在运行，退出时可能回写配置。运行 `check` 确认上述进程已经退出。脚本只读进程列表。请勿强制结束承载未保存工作的进程。
 4. 在用户已同意安装或修复的前提下执行以下命令，保留返回的 `rollback` 回执名。检测不到进程状态或写入前检测到进程重新出现时会停止。
 
@@ -27,6 +27,7 @@ python scripts/wps_addin.py install --apply
 
 | 观察结果 | 下一步 |
 | --- | --- |
+| `payload=upgradeable` | 旧版文件可原位更新，先预览安装，正常退出宿主后再写入 |
 | `registration=legacy` | 识别出 v1.0.0 安装器写入的空地址登记。按上方步骤预览和修复，无须先卸载 |
 | `registration=absent` | 确认安装和启动 WPS 使用的是同一 Windows 用户，再预览注册 |
 | `registration=local` 且 `payload=match` | 登记和文件一致，继续核验加载状态 |
@@ -57,6 +58,12 @@ python scripts/wps_addin.py install --apply
 python scripts/wps_addin.py rollback --receipt RECEIPT
 python scripts/wps_addin.py rollback --receipt RECEIPT --apply
 ```
+
+## 同事收件后
+
+1. 拿到 HTML 可以单独在浏览器打开。WPS 联动还需要同版带编号批注的 DOCX，放同一文件夹，文件名不改。插件只解析配套数据，不加载外部 PDF。
+2. 出现“引用页或对照段缺失”时，请发件方对未编辑交付对执行 `receive`。核对未通过就用同版生成器按原编号重新生成对照页，避免手改网页。老格式只有在定位、对照块和批注说明能相互核对时才可恢复缺失的展示对照。缺失的图片或错误的高亮不能靠改名修复。
+3. 页签按实际参考文件名显示。名称过长时悬停查看全名。引文默认折叠，可直接点对应页码。切换文档后若仍显示旧页，点“重新匹配”。更新插件后请正常重开 WPS。
 
 ## 审阅与回传
 

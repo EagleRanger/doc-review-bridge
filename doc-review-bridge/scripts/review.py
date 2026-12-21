@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from document import make_doc, need
-from evidence import Pages, compact, html, verify_page
+from evidence import Pages, compact, html, verify_page, read_page, validate_pair
 from native import analyze, sha, snapshot
 
 
@@ -56,10 +56,12 @@ def identity(obj):
     )
 
 
-def build(doc, plan, out, source=None, reference=None, bind=False):
+def build(doc, plan, out, source=None, reference=None, bind=False, audit=False):
     need(not out.exists(), "Choose a new output folder")
     need(doc.suffix.lower() == ".docx", "DOCX input required")
     need(plan.get("schema") == "review-plan/1", "Expected review-plan/1")
+    need(not (audit and bind), "Choose audit or bind")
+    need(plan.get("review_only", False) is audit, "Use audit for a review_only plan")
     title = clean(plan["title"], "title")
     version = clean(plan["version"], "version")
     stem = title + "_" + version
@@ -104,7 +106,12 @@ def build(doc, plan, out, source=None, reference=None, bind=False):
             i = x["paragraph"]
             need(type(i) == int and 1 <= i <= len(original["body"]), code + " paragraph not found")
             old = x["old"]
-            new = x["new"]
+            if audit:
+                need(not x.get("existing") and "new" not in x, code + " audit uses suggestion only")
+                new = clean(x["suggestion"], code + " suggestion")
+            else:
+                need("suggestion" not in x, code + " use audit for suggestions")
+                new = x["new"]
             need(isinstance(old, str) and isinstance(new, str), code + " invalid text")
             q = original["body"][i - 1]
             item = {
@@ -136,7 +143,10 @@ def build(doc, plan, out, source=None, reference=None, bind=False):
                 item.update(comment=original["comments"][cid]["text"], existing=True)
             else:
                 need(code not in existing, code + " already used")
-                clean(old, code + " old")
+                if audit:
+                    need(old.strip() and old in q["a"], code + " check the current visible text")
+                else:
+                    clean(old, code + " old")
                 if new:
                     clean(new, code + " new")
                 lo = q["a"].find(old)
@@ -149,13 +159,15 @@ def build(doc, plan, out, source=None, reference=None, bind=False):
                 need(all(hi <= a or lo >= b for a, b in intervals), code + " overlapping targets")
                 intervals.append((lo, hi))
                 note = code + " " + basis + "｜" + reason
+                if audit and new not in reason:
+                    note += " " + new
                 if labels:
                     note += "（" + media.names["s"] + "，" + "、".join(labels) + "）"
                 item.update(start=lo, comment=note, existing=False)
             changes.append(item)
         need(changes, "No changes")
         edits = [x for x in changes if not x["existing"]]
-        result = make_doc(raw, edits, author) if edits else raw
+        result = make_doc(raw, edits, author, audit=audit) if edits else raw
         packet = {
             "schema": "review-bridge/1",
             "title": title,
@@ -165,6 +177,8 @@ def build(doc, plan, out, source=None, reference=None, bind=False):
             "pdf_names": media.names,
             "changes": changes,
         }
+        if audit:
+            packet.update(reviewOnly=True, originalName=doc.name)
         packet["id"] = identity(packet)
         page = html(packet, media)
         packet["html_sha256"] = sha(page)
@@ -226,10 +240,22 @@ def check(folder):
     return {
         "id": d["id"],
         "changes": len(d["changes"]),
-        "links": verify_page(page, d),
+        "links": verify_page(page, d, snap),
         "docx": doc.name,
         "html": page.name,
     }
+
+
+def receive(doc, page=None, target=None):
+    page = page or doc.with_name(doc.stem + "_交互审阅.html")
+    db, images = read_page(page)
+    rows = validate_pair(snapshot(doc), doc.name, db, images)
+    result = dict(id=db["id"], docx=doc.name, html=page.name,
+                  mode="audit" if db.get("reviewOnly") else "comparison",
+                  changes=len(rows), links=sum(len(r["evidence"]) for r in rows))
+    if target:
+        save(target, dict(result, evidence_names=db["evidenceNames"], items=rows))
+    return result
 
 
 def collect(folder, returned, target):
@@ -331,7 +357,9 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, fields in [
         ("inspect", ["docx", "out"]),
+        ("receive", ["docx"]),
         ("build", ["docx", "plan", "out"]),
+        ("audit", ["docx", "plan", "out"]),
         ("bind", ["docx", "plan", "out"]),
         ("verify", ["folder"]),
         ("handoff", ["folder", "out"]),
@@ -342,10 +370,16 @@ def main():
         q = sub.add_parser(name)
         for field in fields:
             q.add_argument(field, type=Path)
-        if name in ("build", "bind"):
+        if name in ("build", "bind", "audit"):
             q.add_argument("--source", type=Path)
             q.add_argument("--reference", type=Path)
+            q.add_argument("--pair-only", action="store_true")
+        if name == "receive":
+            q.add_argument("--html", type=Path)
+            q.add_argument("--out", type=Path)
     a = p.parse_args()
+    if a.cmd == "receive":
+        return receive(a.docx, a.html, a.out)
     if a.cmd == "inspect":
         return inspect_file(a.docx, a.out)
     if a.cmd == "handoff":
@@ -358,12 +392,18 @@ def main():
         return export_markdown(a.folder, a.out)
     if a.cmd == "collect":
         return collect(a.folder, a.returned, a.out)
-    return build(a.docx, load(a.plan), a.out, a.source, a.reference, a.cmd == "bind")
+    if a.pair_only:
+        need(not a.out.exists(), "Choose a new output folder")
+        with tempfile.TemporaryDirectory(prefix="review-bridge-") as tmp:
+            internal = Path(tmp) / "issue"
+            build(a.docx, load(a.plan), internal, a.source, a.reference, a.cmd=="bind", a.cmd=="audit")
+            return handoff(internal, a.out)
+    return build(a.docx, load(a.plan), a.out, a.source, a.reference, a.cmd=="bind", a.cmd=="audit")
 
 
 if __name__ == "__main__":
     try:
         print(json.dumps(main(), ensure_ascii=False))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, ImportError) as e:
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ImportError) as e:
         print("review: " + str(e), file=sys.stderr)
         sys.exit(2)

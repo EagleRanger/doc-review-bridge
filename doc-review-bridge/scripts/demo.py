@@ -82,7 +82,7 @@ def simulate(source, target):
             )
 
 
-def run(d, with_pdf):
+def run(d, with_pdf, audit=False):
     d.mkdir(parents=True, exist_ok=False)
     lines = [
         "资料移交方案（虚构示例）",
@@ -161,8 +161,16 @@ def run(d, with_pdf):
         "version": "第一稿",
         "changes": items,
     }
+    if audit:
+        plan.update(review_only=True, version="校核建议")
+        for item in items:
+            item["suggestion"] = item.pop("new")
+            item["basis"] = "核对" if item["code"] != "R003" else "保留原文"
+        items[2]["suggestion"] = "保留此句。"
+        items[0]["suggestion"] = "将“五天”改为“七个工作日”。"
+        items[1]["suggestion"] = "将“录入旧系统”替换为“提交电子文件”。"
     save(d / "plan.json", plan)
-    info = build(initial, plan, d / "issue", src, ref)
+    info = build(initial, plan, d / "issue", src, ref, audit=audit)
     handoff(d / "issue", d / "reviewer")
     simulated = d / "simulated.docx"
     simulate(d / "issue" / info["docx"], simulated)
@@ -181,5 +189,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("folder", type=Path)
     p.add_argument("--pdf", action="store_true")
+    p.add_argument("--audit", action="store_true")
     a = p.parse_args()
-    run(a.folder, a.pdf)
+    run(a.folder, a.pdf, a.audit)

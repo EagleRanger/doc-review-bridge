@@ -14,8 +14,12 @@ from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 NAME = "ReviewBridge"
-SKILL_VERSION = "1.0.1"
-# The seven WPS assets are byte-identical to version 1.0.0.
+SKILL_VERSION = "1.0.2"
+# The existing WPS registration stays in place. Only the official prior pane may be upgraded.
+PRIOR_PANE = (
+    "0dc08f2eaa0a528aa2777847c7fd3552"
+    "9e0fc5d8fb4bcfca8a8c143c4923f3f2"
+)
 VERSION = "1.0.0"
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "wps"
 FILES = {
@@ -58,6 +62,15 @@ def fingerprint(path):
             require(p.relative_to(path).as_posix() == "i", "发现额外目录，请先人工核查。")
     require(set(values) == FILES, "加载项文件不完整或含有额外文件。")
     return values
+
+
+def previous(sig):
+    return {**sig, "pane.html": PRIOR_PANE}
+
+
+def payload_state(target):
+    before, sig = fingerprint(target), fingerprint(ASSETS)
+    return "match" if before == sig else "upgradeable" if before == previous(sig) else "modified"
 
 
 def readconf(conf):
@@ -260,12 +273,12 @@ def check(base, probe=running_wps):
     installed = "absent"
     if target.exists():
         try:
-            installed = "match" if fingerprint(target) == fingerprint(ASSETS) else "modified"
+            installed = payload_state(target)
         except (ValueError, OSError):
             installed = "incomplete_or_redirected"
     host = runtime_state(base, target)
     status.update(registration=state, payload=installed, runtime=host)
-    if state not in ("local", "legacy", "absent") or installed not in ("match", "absent"):
+    if state not in ("local", "legacy", "absent") or installed not in ("match", "upgradeable", "absent"):
         msg = "同名项、配置或组件存在差异，请保留现场核对。"
     elif host == "disabled":
         msg = "请在 WPS 中确认此加载项的启用状态与信任设置。"
@@ -279,6 +292,8 @@ def check(base, probe=running_wps):
         msg = "无法确认后台状态，请核实后再安装。"
     elif status["processes"]:
         msg = BUSY
+    elif installed == "upgradeable":
+        msg = "识别到原版侧栏。运行 install 预览原位更新，无需先卸载。"
     elif state == "legacy":
         msg = "识别到旧版空地址，运行 install 预览修复。"
     else:
@@ -297,9 +312,11 @@ def register(base, apply=False, probe=running_wps):
         "同名项重复、被禁用、版本不同或已有其他部署方式，未覆盖。",
     )
     payload = target.exists()
+    prior = fingerprint(target) if payload else {}
+    upgrade = payload and prior == previous(sig) and prior != sig
     if payload:
-        require(fingerprint(target) == sig, "已有目录与发行件不同，保留本地改动。")
-    if payload and state == "local":
+        require(prior == sig or upgrade, "已有目录与发行件不同，保留本地改动。")
+    if payload and not upgrade and state == "local":
         return {
             "mode": "unchanged",
             "registration": state,
@@ -309,7 +326,7 @@ def register(base, apply=False, probe=running_wps):
         }
     require(runtime_state(base, target) != "disabled", "WPS 已禁用此加载项，请在 WPS 内核对。")
     new = changed_xml(raw, tree, state)
-    action = "repair" if state != "absent" or payload else "install"
+    action = "upgrade" if upgrade else "repair" if state != "absent" or payload else "install"
     if not apply:
         active = probe()
         return {
@@ -319,7 +336,7 @@ def register(base, apply=False, probe=running_wps):
             "destination": str(target),
             "profile": str(conf),
             "files": len(sig),
-            "reuse_files": payload,
+            "reuse_files": payload and not upgrade,
             "entry": ENTRY,
             "processes": active,
             "next": ("仅预览。" + BUSY) if active else "仅预览。确认后用 install --apply 执行。",
@@ -333,7 +350,7 @@ def register(base, apply=False, probe=running_wps):
     (backup / "installed.xml").write_bytes(new)
     (backup / "files.json").write_text(json.dumps(sig, sort_keys=True), "utf8")
     (backup / "action.json").write_text(
-        json.dumps({"reuse_files": payload, "had_profile": raw is not None}), "utf8"
+        json.dumps({"reuse_files": payload, "had_profile": raw is not None, "upgrade": upgrade}), "utf8"
     )
     stage = backup / "payload"
     if not payload:
@@ -344,6 +361,14 @@ def register(base, apply=False, probe=running_wps):
             with f.open("xb") as stream:
                 stream.write((ASSETS / name).read_bytes())
         require(fingerprint(stage) == sig, "安装目录核对失败。")
+    pane = target / "pane.html"
+    saved, fresh = backup / "before.html", backup / "new.html"
+    if upgrade:
+        saved.write_bytes(pane.read_bytes())
+        fresh.write_bytes((ASSETS / "pane.html").read_bytes())
+        require(hashlib.sha256(saved.read_bytes()).hexdigest() == PRIOR_PANE
+                and hashlib.sha256(fresh.read_bytes()).hexdigest() == sig["pane.html"],
+                "侧栏文件已变化。")
     tmp = backup / "config.new"
     tmp.write_bytes(new)
     idle(probe)
@@ -351,6 +376,9 @@ def register(base, apply=False, probe=running_wps):
     if not payload:
         require(not target.exists(), "目标目录已变化。")
         stage.rename(target)
+    elif upgrade:
+        require(fingerprint(target) == prior, "检查期间加载项变化，停止更新。")
+        os.replace(fresh, pane)
     try:
         require(fingerprint(target) == sig and readconf(conf)[0] == raw, "配置或文件已变化。")
         if raw is None:
@@ -358,6 +386,8 @@ def register(base, apply=False, probe=running_wps):
         elif new != raw:
             os.replace(tmp, conf)
     except Exception:
+        if upgrade and fingerprint(target) == sig:
+            os.replace(saved, pane)
         if not payload and not stage.exists() and fingerprint(target) == sig:
             target.rename(stage)
         raise
@@ -366,10 +396,10 @@ def register(base, apply=False, probe=running_wps):
         "写后核验未通过，请保留回执 " + backup.name,
     )
     return {
-        "mode": "repaired" if action == "repair" else "registered",
+        "mode": "upgraded" if upgrade else "repaired" if action == "repair" else "registered",
         "rollback": backup.name,
         "files": len(sig),
-        "reuse_files": payload,
+        "reuse_files": payload and not upgrade,
         "next": "启动 WPS 后运行 check，检查文档校审页签和 R001 侧栏。",
     }
 
@@ -390,6 +420,8 @@ def rollback(base, token, apply=False, probe=running_wps):
         "retired",
         "reverted",
         "config.restore",
+        "before.html",
+        "after.html",
         "removed.xml",
     ):
         require(direct(backup / name), "回执含有重定向文件。")
@@ -400,13 +432,22 @@ def rollback(base, token, apply=False, probe=running_wps):
     expected = (backup / "installed.xml").read_bytes()
     sig = json.loads((backup / "files.json").read_text("utf8"))
     require(
-        readconf(conf)[0] == expected and sig == fingerprint(target) == fingerprint(ASSETS),
+        readconf(conf)[0] == expected and sig == fingerprint(target)
+        and sig in (fingerprint(ASSETS), previous(fingerprint(ASSETS))),
         "安装后配置或目录有改动，停止回滚，保留现状。",
     )
     before, tree = readconf(old)
+    upgrade = False
     if meta.exists():
         rec = json.loads(meta.read_text("utf8"))
         keep = rec["reuse_files"]
+        upgrade = rec.get("upgrade", False)
+        require(type(upgrade) is bool, "回执类型错误。")
+        if upgrade:
+            saved, recovered = backup / "before.html", backup / "after.html"
+            require(keep is True and sig == fingerprint(ASSETS) and not recovered.exists()
+                    and hashlib.sha256(saved.read_bytes()).hexdigest() == PRIOR_PANE,
+                    "旧版侧栏或回执不一致。")
         require(
             type(keep) == bool
             and rec["had_profile"] == old.exists()
@@ -435,7 +476,12 @@ def rollback(base, token, apply=False, probe=running_wps):
     try:
         idle(probe)
         require(readconf(conf)[0] == expected and fingerprint(target) == sig, "回滚前状态变化。")
-        if not keep:
+        if upgrade:
+            recovered.write_bytes((target / "pane.html").read_bytes())
+            require(hashlib.sha256(recovered.read_bytes()).hexdigest() == sig["pane.html"],
+                    "回滚时侧栏发生改变。")
+            os.replace(saved, target / "pane.html")
+        elif not keep:
             target.rename(retired)
         try:
             if before is None:
@@ -443,7 +489,10 @@ def rollback(base, token, apply=False, probe=running_wps):
             elif expected != before:
                 os.replace(tmp, conf)
         except Exception:
-            if not keep:
+            if upgrade and fingerprint(target) == previous(sig):
+                os.replace(target / "pane.html", saved)
+                os.replace(recovered, target / "pane.html")
+            elif not keep:
                 retired.rename(target)
             raise
     finally:
@@ -451,7 +500,7 @@ def rollback(base, token, apply=False, probe=running_wps):
             tmp.unlink()
     require(
         readconf(conf)[0] == before
-        and (fingerprint(target) == sig if keep else not target.exists()),
+        and (fingerprint(target) == (previous(sig) if upgrade else sig) if keep else not target.exists()),
         "回滚读回不一致。",
     )
     (backup / "reverted").touch(exist_ok=False)

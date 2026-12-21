@@ -164,16 +164,21 @@ def html(packet, media):
         "evidenceNames": media.names,
         "hashes": packet["hashes"],
     }
+    if packet.get("reviewOnly"):
+        db.update(reviewOnly=True, originalName=packet["originalName"])
     for j, e in enumerate(packet["changes"], 1):
         code = e["code"]
         i = e["paragraph"]
         a = e.get("reference_page", 0)
-        left, right = pair(e["old"], e["new"])
+        if db.get("reviewOnly"):
+            left, right = [[e["old"], 0]], [[e["new"], 0]]
+        else:
+            left, right = pair(e["old"], e["new"])
         g = {
             "code": code,
             "comment": e["comment"],
             "name": e["title"],
-            "cat": e["basis"],
+            "cat": e["basis"] + ("　·　仅建议，正文未改" if db.get("reviewOnly") else ""),
             "txt": e["reason"],
             "pg": 0,
             "ch": 0,
@@ -217,14 +222,101 @@ def html(packet, media):
     return template.replace("/*PACKET*/", payload).encode("utf8")
 
 
-def verify_page(path, packet):
+def read_page(path):
+    """Read the JSON data only. The supplied HTML is never evaluated."""
     raw = path.read_text("utf8")
     db = json.loads(raw.split("const db=", 1)[1].split(";\nconst media=", 1)[0])
     sections = raw.split(";\nconst media={", 1)[1].splitlines()[:4]
     imgs = {t[0]: json.loads(t[2:-1]) for t in sections}
+    return db, imgs
+
+
+def validate_pair(snap, name, db, imgs):
+    import re
+    need(db.get("format") == "review-bridge/1", "Use the original viewer for legacy data")
+    need(db.get("trackedName") == name and db["hashes"]["tracked"] == snap["hash"],
+         "文档名或版本不符。已编辑的回传件请用 collect-pair 对照原交付件。")
+    need(re.fullmatch(r"[0-9a-f]{64}", db["id"]), "Invalid review ID")
+    groups, blocks = db["groups"], db["blocks"]
+    need(len(groups) == len(blocks) > 0, "Missing blocks")
+    seen, rows = set(), []
+    for key in ("a", "b", "s"):
+        need(isinstance(imgs[key], list) and all(
+            not pic or (isinstance(pic, str) and
+            pic.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")))
+            for pic in imgs[key]), "Invalid embedded media")
+    for j, (g, b) in enumerate(zip(groups, blocks), 1):
+        code = g["code"]
+        need(re.fullmatch(r"R\d{3,5}", code) and code not in seen, "Invalid or repeated number")
+        seen.add(code)
+        need(len(g["pairs"]) == len(g["units"]) == 1, code + " 定位和对照内容必须一一配对")
+        i, left, right, pic = g["pairs"][0]
+        u = g["units"][0]
+        need(type(i) is int and 1 <= i <= len(snap["body"])
+             and u["key"] == code + ".1" and b["c"] == code and b["i"] == i == u["i"]
+             and b["a"] == u["a"] and not pic, code + " 段落索引错误")
+        need(isinstance(left, list) and isinstance(right, list)
+             and all(isinstance(v, list) and len(v)==2 and isinstance(v[0], str)
+                     and v[1] in (0,1) for v in left + right), code + " 对照内容格式有误")
+        need(b["l"] == "".join(v[0] for v in left) and b["r"] == "".join(v[0] for v in right),
+             code + " 对照段文字不一致")
+        matched = [cid for cid, c in snap["comments"].items() if c["code"] == code]
+        need(len(matched)==1 and snap["comments"][matched[0]]["text"]==g["comment"]
+             and i in snap["context"].get(matched[0],{}).get("nums", []), code + " 批注未匹配")
+        if db.get("reviewOnly"):
+            need(b["l"] and b["l"] in snap["body"][i-1]["a"], code + " 当前原文不一致")
+        a = u["a"]
+        need(type(a) is int and 0 <= a < len(imgs["a"]) and (not a or imgs["a"][a]),
+             code + " 参考页缺失")
+        evidence = []
+        for k in g["pages"]:
+            need(type(k) is int and 0 <= k < len(imgs["s"])-1 and imgs["s"][k+1],
+                 code + " 缺少依据页")
+            focus = g["focus"].get(str(k), [])
+            boxes = g["boxes"].get(str(k), [])
+            need(len(focus) == len(boxes) > 0
+                 and all(0 <= lo < hi <= 842 for lo, hi in focus)
+                 and all(0 <= x < r <= 1 and 0 <= y < t <= 1 for x,y,r,t in boxes),
+                 code + " 缺少有效高亮")
+            label = db["pageLabels"][str(k+1)]
+            quotes = [q for lab,q in g["explanation"] if lab == label and q]
+            need(quotes, code + " 缺少引文")
+            evidence.append(dict(page=k+1,label=label,quotes=quotes))
+        reason = g["txt"]
+        if db.get("reviewOnly") and b["r"] and reason.endswith(b["r"]) and b["r"] != reason:
+            reason = reason[:-len(b["r"])]
+        row = dict(code=code, paragraph=i, title=g["name"], basis=g["cat"],
+                   reason=reason, old=b["l"], evidence=evidence, reference_page=a or None)
+        row["suggestion" if db.get("reviewOnly") else "new"] = b["r"]
+        rows.append(row)
+    return rows
+
+
+def verify_page(path, packet, snap=None):
+    db, imgs = read_page(path)
+    if snap is not None:
+        validate_pair(snap, packet["trackedName"], db, imgs)
     need(db["id"] == packet["id"] and len(db["groups"]) == len(packet["changes"]), "Wrong HTML")
+    need(db["trackedName"] == packet["trackedName"], "Companion filename mismatch")
+    need(bool(db.get("reviewOnly")) == bool(packet.get("reviewOnly")), "Review mode mismatch")
+    need(len(db["blocks"]) == len(db["groups"]) > 0, "Missing text blocks")
+    for key in ("s", "a"):
+        need(db.get("evidenceNames", {}).get(key) == packet.get("pdf_names", {}).get(key),
+             "Evidence filename mismatch")
     count = 0
-    for g, e in zip(db["groups"], packet["changes"]):
+    for j, (g, e, block) in enumerate(zip(db["groups"], packet["changes"], db["blocks"]), 1):
+        # Keep the one-unit/one-pair transport used by existing WPS sidebars.
+        code, i, a = e["code"], e["paragraph"], e.get("reference_page", 0)
+        need(g["units"] == [{"i": i, "j": j, "a": a, "b": 0, "key": code + ".1"}]
+             and len(g["pairs"]) == len(g["units"]), code + " missing comparison or target")
+        anchor, left, right, picture = g["pairs"][0]
+        need(anchor == i == block["i"] and not picture and block["c"] == code
+             and block["a"] == a and block["b"] == 0
+             and "".join(x[0] for x in left) == e["old"] == block["l"]
+             and "".join(x[0] for x in right) == e["new"] == block["r"],
+             code + " comparison differs from input")
+        need(all(isinstance(v, list) and len(v) == 2 and v[1] in (0, 1) for v in left + right),
+             code + " invalid comparison segments")
         need(g["comment"] == e["comment"] and g["code"] == e["code"], "Comment mismatch")
         need(
             g["pages"] == list(dict.fromkeys(r["page"] - 1 for r in e["evidence"])), "Missing page"
