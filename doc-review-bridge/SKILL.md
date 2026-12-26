@@ -2,7 +2,7 @@
 name: doc-review-bridge
 description: 接手已有 DOCX 和配套校审 HTML，或让本机 AI 按同一规范生成 WPS 原生校审意见、定点修订和可独立打开的离线依据页。适合标书对照招标文件、合同及报告逐条核查、PDF 多页原句高亮、人工批注和手改回收。Supports reviewing DOCX, producing traceable comments or tracked edits, and receiving reviewer feedback.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
 ---
 
 # AI 文档校审助手

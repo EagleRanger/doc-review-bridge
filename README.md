@@ -1,8 +1,12 @@
 # AI 文档校审助手 · Doc Review Bridge
 
+## v1.0.3 更新
+
+同一份标书多次改稿后，先核对清稿和修订稿是否配套。接受修订应回到清稿，拒绝修订应回到母本。把批注定位到原段落，再核目录页码、表图和误留的标记。这次只更新校审方法，侧栏和安装逻辑保持原样。
+
 让 AI 把每项修改的依据放到文档旁边。审阅人继续在 WPS 里回复批注、改字、接受或拒绝修订。保存后，AI 可以区分本轮意见、既有反馈和正文手改，再接着修订。
 
-[下载 v1.0.2 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.2/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [生成与接手](doc-review-bridge/references/workflow.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [字段与示例](doc-review-bridge/references/contract.md)
+[下载 v1.0.3 安装包](https://github.com/EagleRanger/doc-review-bridge/releases/download/v1.0.3/doc-review-bridge.zip) · [使用说明](doc-review-bridge/SKILL.md) · [生成与接手](doc-review-bridge/references/workflow.md) · [WPS 侧栏](doc-review-bridge/references/wps.md) · [字段与示例](doc-review-bridge/references/contract.md)
 
 ## 第一次接手
 
