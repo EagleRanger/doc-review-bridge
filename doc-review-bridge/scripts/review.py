@@ -1,16 +1,20 @@
 """Offline DOCX review. Inputs, outputs and JSON are local, no remote API."""
 
 import argparse
+import os
+from contextlib import contextmanager
 import json
 import re
 import shutil
+import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from document import make_doc, need
 from evidence import Pages, compact, html, verify_page, read_page, validate_pair
-from native import analyze, sha, snapshot
+from native import analyze, sha, snapshot, snapshot_bytes
 
 
 def load(p):
@@ -56,6 +60,121 @@ def identity(obj):
     )
 
 
+def _folder_id(path):
+    # Only absence is a definite negative. lexists() can hide access failures.
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _digest(path):
+    # Stream large evidence pages on retries (including Python 3.10).
+    from hashlib import sha256
+    h = sha256()
+    with path.open("rb") as stream:
+        for part in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def _check_inputs(doc, source, reference, hashes):
+    need(_digest(doc) == hashes["input"], "Input changed during build")
+    for key, path in (("s", source), ("a", reference)):
+        if path:
+            need(_digest(Path(path)) == hashes["pdfs"][key], "PDF changed during build")
+
+
+def _seal(directory, names):
+    info = directory.lstat()
+    need(stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+         "Staged directory changed")
+    paths = sorted(directory.iterdir(), key=lambda p: p.name)
+    need([p.name for p in paths] == sorted(names), "Staged files changed before publish")
+    for path in paths:
+        info = path.lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+             and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+             "Staged entry is not a private file")
+    return stamp(directory, *paths), {p.name: _digest(p) for p in paths}
+
+
+def _cleanup(scratch, owner, draft, sealed):
+    # Never recurse into changed or foreign entries. A cleanup failure cannot
+    # change a commit outcome, including the outer --pair-only workspace.
+    try:
+        need(_folder_id(scratch) == owner, "Temporary directory replaced")
+        if _folder_id(draft) is not None:
+            need(sealed and _seal(draft, sealed[1]) == sealed, "Unverified temporary files retained")
+            for name in sealed[1]:
+                (draft / name).unlink()
+            draft.rmdir()
+        scratch.rmdir()
+    except (OSError, ValueError) as e:
+        print(f"review: temporary folder cleanup incomplete: {scratch}: {e}", file=sys.stderr)
+
+
+@contextmanager
+def staged(target, check_source, expected):
+    """Commit a validated group by one same-parent, no-replace Windows rename."""
+    need(_folder_id(target) is None, "Choose a new output folder")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=".review-", dir=target.parent))
+    owner = _folder_id(scratch)
+    draft = scratch / "files"
+    sealed = None
+    try:
+        draft.mkdir()
+        stage_id = _folder_id(draft)
+        need(stage_id is not None, "Missing staging directory")
+        yield draft
+        # If the input changed, still identify our unchanged temporary copies for cleanup.
+        try:
+            check_source()
+        finally:
+            initial = _seal(draft, expected)
+            if initial[1] == expected and _folder_id(draft) == stage_id:
+                sealed = initial
+        need(sealed is not None, "Staged content changed during validation")
+        if os.name == "nt":
+            for attempt, delay in enumerate((0.1, 0.25, 0.5, None)):
+                if attempt:
+                    check_source()
+                    need(_seal(draft, expected) == sealed, "Staged files changed before publish")
+                need(_folder_id(target) is None, "Output appeared; verify, do not overwrite: " + str(target))
+                try:
+                    draft.rename(target)
+                    sealed = None
+                    break
+                except OSError as error:
+                    try:
+                        arrived, waiting = _folder_id(target), _folder_id(draft)
+                    except OSError as probe:
+                        raise OSError("Publish state unknown; verify, do not overwrite: " + str(target)) from probe
+                    if arrived is not None or waiting != stage_id:
+                        # Read back only our own directory, never a competing target.
+                        state = "Publish state uncertain"
+                        if arrived == stage_id and waiting is None:
+                            try:
+                                if _seal(target, expected)[1] == expected:
+                                    state = "Target bytes match after a lost acknowledgement"
+                            except (ValueError, OSError):
+                                pass
+                        raise FileExistsError(state + "; verify, do not overwrite: " + str(target)) from error
+                    if delay is None or getattr(error, "winerror", None) not in (5, 32):
+                        raise
+                    time.sleep(delay)
+        else:
+            # POSIX rename may replace an existing empty directory. Preserve exclusive creation.
+            target.mkdir()
+            for src in draft.iterdir():
+                with (target / src.name).open("xb") as out, src.open("rb") as inp:
+                    shutil.copyfileobj(inp, out)
+    finally:
+        _cleanup(scratch, owner, draft, sealed)
+
+
 def build(doc, plan, out, source=None, reference=None, bind=False, audit=False):
     need(not out.exists(), "Choose a new output folder")
     need(doc.suffix.lower() == ".docx", "DOCX input required")
@@ -72,10 +191,10 @@ def build(doc, plan, out, source=None, reference=None, bind=False, audit=False):
         and len(stem) <= 125,
         "Unsafe file name",
     )
-    original = snapshot(doc)
     raw = doc.read_bytes()
+    original = snapshot_bytes(raw)
     need(
-        original["hash"] == sha(raw) == plan["input_sha256"],
+        original["hash"] == plan["input_sha256"],
         "Wrong input version. Inspect saved DOCX again.",
     )
     author = clean(plan.get("author", "文档校审"), "author")
@@ -184,28 +303,23 @@ def build(doc, plan, out, source=None, reference=None, bind=False, audit=False):
         packet["html_sha256"] = sha(page)
     finally:
         media.close()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=".review-", dir=out.parent))
-    try:
+
+    def unchanged():
+        _check_inputs(doc, source, reference, packet["hashes"])
+
+    expected = {packet["trackedName"]: packet["hashes"]["tracked"],
+                stem + "_交互审阅.html": packet["html_sha256"]}
+    with staged(out, unchanged, expected) as tmp:
         (tmp / packet["trackedName"]).write_bytes(result)
         (tmp / (stem + "_交互审阅.html")).write_bytes(page)
         save(tmp / "review.json", packet)
+        expected["review.json"] = _digest(tmp / "review.json")
         stats = check(tmp)
-        need(sha(doc.read_bytes()) == original["hash"], "Input changed during build")
-        out.mkdir()
-        # Publish only to a fresh directory.
-        try:
-            for f in tmp.iterdir():
-                f.rename(out / f.name)
-        except OSError:
-            raise OSError("Incomplete new output folder. Retry with a new name.")
-    finally:
-        shutil.rmtree(tmp)
     return stats
 
 
-def opened(folder):
-    d = load(folder / "review.json")
+def indexed(folder, *, index_bytes=None):
+    d = load(folder / "review.json") if index_bytes is None else json.loads(index_bytes.decode("utf-8-sig"))
     need(d["schema"] == "review-bridge/1" and d["id"] == identity(d), "Index content changed")
     name = d["trackedName"]
     need(
@@ -216,6 +330,11 @@ def opened(folder):
     )
     doc = folder / name
     page = folder / (doc.stem + "_交互审阅.html")
+    return d, doc, page
+
+
+def opened(folder):
+    d, doc, page = indexed(folder)
     need(
         sha(doc.read_bytes()) == d["hashes"]["tracked"],
         "Baseline changed. Use the original issue folder.",
@@ -224,32 +343,40 @@ def opened(folder):
     return d, doc, page
 
 
-def check(folder):
-    d, doc, page = opened(folder)
+def stamp(*paths):
+    # Same bytes were authenticated at read time. Detect a save or replacement during parsing.
+    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                 for s in (p.stat() for p in paths))
+
+
+def checked_pair(d, doc, page):
+    before = stamp(doc, page)
     snap = snapshot(doc)
-    for x in d["changes"]:
-        hits = [
-            cid
-            for cid, c in snap["comments"].items()
-            if c["text"] == x["comment"] and c["code"] == x["code"]
-        ]
-        need(
-            len(hits) == 1 and x["paragraph"] in snap["context"].get(hits[0], {}).get("nums", []),
-            x["code"] + " missing native anchor",
-        )
+    need(snap["hash"] == d["hashes"]["tracked"], "Baseline changed. Use the original issue folder.")
+    links = verify_page(page, d, snap)
+    need(stamp(doc, page) == before, "Document or HTML changed during validation")
     return {
         "id": d["id"],
         "changes": len(d["changes"]),
-        "links": verify_page(page, d, snap),
+        "links": links,
         "docx": doc.name,
         "html": page.name,
     }
 
 
+def check(folder):
+    before = stamp(folder / "review.json")
+    result = checked_pair(*indexed(folder))
+    need(stamp(folder / "review.json") == before, "Index changed during validation")
+    return result
+
+
 def receive(doc, page=None, target=None):
     page = page or doc.with_name(doc.stem + "_交互审阅.html")
+    before = stamp(doc, page)
     db, images = read_page(page)
     rows = validate_pair(snapshot(doc), doc.name, db, images)
+    need(stamp(doc, page) == before, "Document or HTML changed during validation")
     result = dict(id=db["id"], docx=doc.name, html=page.name,
                   mode="audit" if db.get("reviewOnly") else "comparison",
                   changes=len(rows), links=sum(len(r["evidence"]) for r in rows))
@@ -277,14 +404,26 @@ def collect(folder, returned, target):
     return {"id": d["id"], "stats": result["统计"], "status": result["配对情况"]}
 
 
-def handoff(folder, target):
-    stats = check(folder)
-    target.mkdir(parents=True, exist_ok=False)
-    for name in (stats["docx"], stats["html"]):
-        with (target / name).open("xb") as f:
-            f.write((folder / name).read_bytes())
-        need(sha((target / name).read_bytes()) == sha((folder / name).read_bytes()), "Copy failed")
-    return stats
+def handoff(folder, target, *, inputs=None):
+    index = folder / "review.json"
+    identity_before = stamp(index)
+    index_bytes = index.read_bytes()
+    index_hash = sha(index_bytes)
+    d, doc, page = indexed(folder, index_bytes=index_bytes)
+    before = stamp(doc, page)
+    expected = {doc.name: d["hashes"]["tracked"], page.name: d["html_sha256"]}
+
+    def unchanged():
+        if inputs is not None:
+            _check_inputs(*inputs, d["hashes"])
+        need(stamp(index) == identity_before and stamp(doc, page) == before
+             and _digest(index) == index_hash and all(_digest(p) == expected[p.name] for p in (doc, page)),
+             "Source changed during handoff")
+
+    with staged(target, unchanged, expected) as tmp:
+        for src in (doc, page):
+            shutil.copyfile(src, tmp / src.name)
+        return checked_pair(d, tmp / doc.name, tmp / page.name)
 
 
 def paired(base, page, returned, target):
@@ -394,10 +533,14 @@ def main():
         return collect(a.folder, a.returned, a.out)
     if a.pair_only:
         need(not a.out.exists(), "Choose a new output folder")
-        with tempfile.TemporaryDirectory(prefix="review-bridge-") as tmp:
-            internal = Path(tmp) / "issue"
-            build(a.docx, load(a.plan), internal, a.source, a.reference, a.cmd=="bind", a.cmd=="audit")
-            return handoff(internal, a.out)
+        tmp = Path(tempfile.mkdtemp(prefix="review-bridge-"))
+        owner, internal, sealed = _folder_id(tmp), tmp / "issue", None
+        try:
+            info = build(a.docx, load(a.plan), internal, a.source, a.reference, a.cmd=="bind", a.cmd=="audit")
+            sealed = _seal(internal, (info["docx"], info["html"], "review.json"))
+            return handoff(internal, a.out, inputs=(a.docx, a.source, a.reference))
+        finally:
+            _cleanup(tmp, owner, internal, sealed)
     return build(a.docx, load(a.plan), a.out, a.source, a.reference, a.cmd=="bind", a.cmd=="audit")
 
 

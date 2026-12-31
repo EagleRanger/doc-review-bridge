@@ -188,12 +188,19 @@ def html(packet, media):
             "boxes": {},
             "pages": [],
             "explanation": [],
+            "nativeRows": {},
         }
+        if a and norm(e["old"]):
+            text = norm(media.image("a", a).get_text("text"))
+            if norm(e["old"]) in text:
+                g["nativeReference"] = True
         for r in e["evidence"]:
             # Legacy transport uses physical PDF position minus one. Public JSON uses one-based page.
             k = r["page"] - 1
             if k not in g["pages"]:
                 g["pages"].append(k)
+            if r.get("method") == "text":
+                g["nativeRows"].setdefault(r["page"], []).append(len(g["explanation"]))
             g["explanation"].append([r["label"], r["quote"]])
             g["boxes"].setdefault(k, []).extend(r["boxes"])
             g["focus"].setdefault(k, []).extend([[b[1] * 841.9, b[3] * 841.9] for b in r["boxes"]])
@@ -222,9 +229,12 @@ def html(packet, media):
     return template.replace("/*PACKET*/", payload).encode("utf8")
 
 
-def read_page(path):
+def read_page(path, expected=None):
     """Read the JSON data only. The supplied HTML is never evaluated."""
-    raw = path.read_text("utf8")
+    raw = path.read_bytes()
+    if expected is not None:
+        need(sha(raw) == expected, "HTML mismatch")
+    raw = raw.decode("utf8").replace("\r\n", "\n").replace("\r", "\n")
     db = json.loads(raw.split("const db=", 1)[1].split(";\nconst media=", 1)[0])
     sections = raw.split(";\nconst media={", 1)[1].splitlines()[:4]
     imgs = {t[0]: json.loads(t[2:-1]) for t in sections}
@@ -240,6 +250,9 @@ def validate_pair(snap, name, db, imgs):
     groups, blocks = db["groups"], db["blocks"]
     need(len(groups) == len(blocks) > 0, "Missing blocks")
     seen, rows = set(), []
+    by_code = {}
+    for cid, comment in snap["comments"].items():
+        by_code.setdefault(comment["code"], []).append(cid)
     for key in ("a", "b", "s"):
         need(isinstance(imgs[key], list) and all(
             not pic or (isinstance(pic, str) and
@@ -260,9 +273,10 @@ def validate_pair(snap, name, db, imgs):
                      and v[1] in (0,1) for v in left + right), code + " 对照内容格式有误")
         need(b["l"] == "".join(v[0] for v in left) and b["r"] == "".join(v[0] for v in right),
              code + " 对照段文字不一致")
-        matched = [cid for cid, c in snap["comments"].items() if c["code"] == code]
+        matched = by_code.get(code, [])
         need(len(matched)==1 and snap["comments"][matched[0]]["text"]==g["comment"]
-             and i in snap["context"].get(matched[0],{}).get("nums", []), code + " 批注未匹配")
+             and snap["context"].get(matched[0],{}).get("story") == "word/document.xml"
+             and i in snap["context"][matched[0]]["nums"], code + " 批注未匹配")
         if db.get("reviewOnly"):
             need(b["l"] and b["l"] in snap["body"][i-1]["a"], code + " 当前原文不一致")
         a = u["a"]
@@ -293,7 +307,7 @@ def validate_pair(snap, name, db, imgs):
 
 
 def verify_page(path, packet, snap=None):
-    db, imgs = read_page(path)
+    db, imgs = read_page(path, packet["html_sha256"])
     if snap is not None:
         validate_pair(snap, packet["trackedName"], db, imgs)
     need(db["id"] == packet["id"] and len(db["groups"]) == len(packet["changes"]), "Wrong HTML")
@@ -317,6 +331,13 @@ def verify_page(path, packet, snap=None):
              code + " comparison differs from input")
         need(all(isinstance(v, list) and len(v) == 2 and v[1] in (0, 1) for v in left + right),
              code + " invalid comparison segments")
+        if "nativeRows" in g:
+            exact = {}
+            for index, record in enumerate(e["evidence"]):
+                if record.get("method") == "text":
+                    exact.setdefault(str(record["page"]), []).append(index)
+            need(g["nativeRows"] == exact and g["explanation"] == [[r["label"], r["quote"]] for r in e["evidence"]],
+                 code + " source text extraction mismatch")
         need(g["comment"] == e["comment"] and g["code"] == e["code"], "Comment mismatch")
         need(
             g["pages"] == list(dict.fromkeys(r["page"] - 1 for r in e["evidence"])), "Missing page"

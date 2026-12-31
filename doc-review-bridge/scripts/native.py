@@ -85,7 +85,10 @@ def para(q):
 
 
 def snapshot(file):
-    data = file.read_bytes()
+    return snapshot_bytes(file.read_bytes())
+
+
+def snapshot_bytes(data):
     if not zipfile.is_zipfile(io.BytesIO(data)):
         raise ValueError("需要已保存的 DOCX，文件不能加密")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -113,6 +116,8 @@ def snapshot(file):
                 if c.tag != W + "comment":
                     continue
                 i = c.get(W + "id")
+                if i is None or i in com:
+                    raise ValueError("Missing or repeated native comment ID")
                 ps = list(c.iter(W + "p"))
                 t = "\n".join(para(p)["a"] for p in ps).strip()
                 pids = [p.get(W14 + "paraId") for p in ps if p.get(W14 + "paraId")]
@@ -150,6 +155,8 @@ def snapshot(file):
                     c = contexts.setdefault(
                         cid, {"story": name, "nums": [], "near": [], "text": []}
                     )
+                    if c["story"] != name:
+                        raise ValueError("Native comment anchor crosses stories")
                     c["nums"].append(k)
                     c["near"].append(p["a"] or p["b"])
                     if cid in active or cid in p["start"]:
